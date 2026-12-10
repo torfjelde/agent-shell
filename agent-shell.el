@@ -91,6 +91,7 @@
 (require 'agent-shell-junie)
 (require 'agent-shell-kimi)
 (require 'agent-shell-kiro)
+(require 'agent-shell-launch)
 (require 'agent-shell-mistral)
 (require 'agent-shell-omp)
 (require 'agent-shell-openai)
@@ -1442,6 +1443,7 @@ through to `acp-make-client')."
         (cons :set-session-mode nil)
         (cons :set-config-options nil)
         (cons :init-finished nil)
+        (cons :launch-action nil)
         (cons :session (list (cons :id nil)
                              (cons :config-options nil)
                              (cons :model-id nil)
@@ -1670,12 +1672,14 @@ buffer, which is confusing.  APPEND, OVERRIDE and EDIT are forwarded to
     (agent-shell-viewport--show-buffer
      :append append :override override :edit edit :shell-buffer shell-buffer)))
 
-(cl-defun agent-shell--dwim (&key config new-shell switch-to-shell)
+(cl-defun agent-shell--dwim (&key config new-shell switch-to-shell session-strategy session-id cwd)
   "Start or reuse an agent shell with DWIM behavior.
 
 CONFIG is the agent configuration to use.
 NEW-SHELL when non-nil forces starting a new shell.
 SWITCH-TO-SHELL when non-nil prompts to pick an existing shell.
+SESSION-STRATEGY, SESSION-ID and CWD are passed to `agent-shell--start'
+when NEW-SHELL is non-nil.
 
 NEW-SHELL and SWITCH-TO-SHELL are mutually exclusive.
 
@@ -1699,6 +1703,9 @@ handles viewport mode detection, existing shell reuse, and project context."
                                                         :prompt "Start new agent: ")
                                                        (error "No agent config found"))
                                            :no-focus t
+                                           :session-strategy session-strategy
+                                           :session-id session-id
+                                           :cwd cwd
                                            :new-session t))
                       (t
                        (agent-shell--shell-buffer))))
@@ -1722,6 +1729,9 @@ handles viewport mode detection, existing shell reuse, and project context."
                                               :prompt "Start new agent: ")
                                              (error "No agent config found"))
                                  :no-focus t
+                                 :session-strategy session-strategy
+                                 :session-id session-id
+                                 :cwd cwd
                                  :new-session t))
                   (text (agent-shell--context :shell-buffer shell-buffer)))
              (agent-shell--display-and-insert-context shell-buffer text)))
@@ -1762,6 +1772,22 @@ handles viewport mode detection, existing shell reuse, and project context."
 Always prompts for agent selection, even if existing shells are available."
   (interactive)
   (agent-shell '(4)))
+
+;;;###autoload
+(defun agent-shell-quick-start (&optional choose)
+  "Start a shell with the previous successful agent and startup action.
+
+For example, after choosing Codex and a new session, start another
+fresh Codex session in the current project without either picker.
+Remember choices for this Emacs process.  A selected session is only
+resumed in its original directory; elsewhere prompt for a session.
+
+With prefix argument CHOOSE, prompt for a different agent and session
+action, bypassing history and fixed defaults.  Without history, use
+`agent-shell-preferred-agent-config' and `agent-shell-session-strategy'.
+Always create a shell, respecting context insertion and viewport display."
+  (interactive "P")
+  (agent-shell--quick-start choose))
 
 ;;;###autoload
 (cl-defun agent-shell-new-temp-shell (&key config no-display)
@@ -3066,6 +3092,7 @@ Flow:
              ;; TODO: Use `map-put!' after 2026-12-07.
              ;; `setf' inserts the key into state made before it existed.
              (setf (map-elt agent-shell--state :init-finished) t)
+             (agent-shell--remember-launch)
              (agent-shell--emit-event :event 'init-finished))
            ;; Send ACP prompt request
            (when (and command (not (string-empty-p (string-trim command))))
@@ -8664,6 +8691,7 @@ Falls back to latest session in batch mode (e.g. tests)."
             :session (agent-shell--session-from-response
                       :acp-response acp-response
                       :acp-session-id acp-session-id))
+  (setf (map-elt agent-shell--state :launch-action) 'resume)
   (agent-shell--save-config-options
    :state agent-shell--state
    :acp-config-options (map-elt acp-response 'configOptions)))
@@ -8766,6 +8794,7 @@ overwrites an existing fragment with equivalent content."
                            :session (agent-shell--session-from-response
                                      :acp-response acp-response
                                      :acp-session-id (map-elt acp-response 'sessionId)))
+                 (setf (map-elt agent-shell--state :launch-action) 'new)
                  (agent-shell--save-config-options
                   :state agent-shell--state
                   :acp-config-options (map-elt acp-response 'configOptions))
