@@ -1210,6 +1210,9 @@ always go to Evil modes if you need to with ~C-z~).
 
 * Customizations
 
+Default-off tool output performance experiments, their measurements, and safe
+enable/disable instructions are documented in [[file:OUTPUT-EXPERIMENTS.org][Tool output performance experiments]].
+
 #+BEGIN_SRC emacs-lisp :results table :colnames '("Custom variable" "Description") :exports results
   (let ((form
          '(let ((rows))

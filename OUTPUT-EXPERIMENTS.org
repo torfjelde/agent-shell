@@ -1,0 +1,285 @@
+#+title: Tool output performance experiments
+
+These are independently opt-in evaluation prototypes.  Every policy defaults
+to nil.  Measurements and recommendations below are evaluation results; they
+do not select a new default or establish a permanent public customization API.
+
+* Shelved status and resuming
+
+This effort is shelved pending a decision on its scope and maintenance cost.
+The implementation, regression tests, benchmark harness and this write-up are
+preserved on =wip/tool-output-performance-experiments=.  No merge, rollout or
+default change has been selected.
+
+To revisit the preserved work:
+
+#+begin_src sh
+  git fetch origin
+  git switch wip/tool-output-performance-experiments
+#+end_src
+
+Start by choosing a narrow outcome.  Preview bounds, cheaper accumulation and
+refresh coalescing address different costs and can be evaluated independently.
+The append-delta benefit is currently Codex-specific; other agents' complete
+tool-output snapshots are replaced rather than appended.  The shared storage
+mechanism does not establish an accumulation speedup for every agent.
+
+Keep transcript behavior an explicit decision: inline summaries and previews
+do not replace transcript text with temporary-file links.  Completed tool
+results use the complete decoded source, followed by the existing per-line
+shortening.  The conversation Markdown file is therefore not a lossless raw
+output archive.  Incremental transcript preparation remains separate future
+work; whole-render round-robin scheduling did not bound individual stalls.
+
+Before extending or merging this branch, compare it with the current main
+branch.  Review integration around state construction, notification adaptation,
+tool updates and labels-only fragment rendering before rebasing.  Recheck
+private-state consumers, output-file lifetime and failure handling.  All eight
+switches should remain off unless a new decision explicitly selects a policy.
+
+Revalidate the focused regression suite:
+
+#+begin_src sh
+  XDG_CACHE_HOME=/tmp/agent-shell-test-cache emacs --batch -Q \
+    -L . -L ../acp.el -L ../shell-maker -L ../compat \
+    -l tests/agent-shell-output-tests.el \
+    -f ert-run-tests-batch-and-exit
+#+end_src
+
+Then compare the full suite with an unchanged main checkout using
+=make test DEPS="../acp.el ../shell-maker ../compat"= and a writable cache.
+The original evaluation had five existing failures and four skips; establish
+the current control before attributing failures to this branch.  Repeat the
+explicit benchmark below on the target Emacs rather than treating the recorded
+timings as current guarantees.  The original raw results under =/tmp= are
+temporary; the findings and reproduction commands are preserved here.
+
+* Trying a policy
+
+Choose policies before starting a fresh shell.  For example, to try just
+bounded previews in new shells:
+
+#+begin_src emacs-lisp
+  (setq-default agent-shell-output-preview t)
+#+end_src
+
+When testing an edited checkout in an Emacs that already loaded Agent Shell,
+reload =agent-shell-output=, =agent-shell-openai= and =agent-shell= before
+creating the fresh shell buffer.  Existing buffers created with the old state
+layout should be kept as control sessions.
+
+The variables are buffer local.  Use =setq-local= in an idle shell before its
+next turn to compare a configuration there.  =M-x agent-shell-output-settings=
+reports the effective switches.  Enabling a switch never sets another switch.
+Shared descriptors and preservation files are mechanisms used by several
+experiments; they do not enable the file-only presentation policy.
+
+| Variable, all prefixed with =agent-shell-output-= | Effect                                                                                                |
+|---------------------------------------------------+-------------------------------------------------------------------------------------------------------|
+| =preview=                                         | Bound inline source to a head/tail window before trimming, line splitting or rendering.               |
+| =accumulate=                                      | Append Codex deltas to an undo-free buffer instead of copying a growing string.                       |
+| =coalesce=                                        | Periodically display each tool's latest ingested state.                                               |
+| =binary=                                          | Replace NUL-containing output with a decoded-output summary and file link.                            |
+| =deduplicate=                                     | Skip bodies for unchanged revisions, snapshots and metadata-only updates.                             |
+| =fair=                                            | Probe round-robin scheduling, one complete tool render per tick; rejected as a bounded-work solution. |
+| =store=                                           | Store decoded output in a file and show its descriptor/link instead of inline content.                |
+| =retention=                                       | Evict opted-in output caches to files when character budgets are exceeded.                            |
+
+=M-x agent-shell-output-open= explicitly materializes a selected full decoded
+output.  It also works when file creation failed but the source remains in
+memory.  =M-x agent-shell-output-refresh= refreshes live bodies after changing
+presentation settings.  Changing a preview limit rebuilds its bounded cache
+once; ordinary appends copy only the configured head/tail window.
+
+Use =M-x agent-shell-output-disable= to flush pending work, migrate live Codex
+sources to the control adapter and disable every experiment in that buffer.
+Migration can allocate the full source once.  For future shells, also reset
+any defaults you changed with =setq-default=.  Re-enabling policies in a
+partially completed turn is outside the experiment boundary; use a new turn
+or shell.  Directly setting all switches to nil midway through a stream
+bypasses migration and is unsupported.
+
+* Policies and limits
+
+The preview limit is =agent-shell-output-preview-limit= (8192 source
+characters), divided equally between head and tail, with an explicit omission
+count.  Unicode characters count once.  Files contain UTF-8 decoded text,
+including NUL characters when received; ACP may already have transformed the
+original process bytes.  These artifacts do not promise a raw byte capture.
+
+Binary detection samples the first and last 2048 characters of each incoming
+segment, at most 4096 characters total.  Only NUL is considered a strong
+signal.  ANSI escapes, Unicode, tabs and sparse non-NUL controls do not
+classify.  A positive classification persists across deltas and metadata;
+an authoritative replacement resets it.  A NUL in an unsampled middle can be
+missed.  Preview bounds are the more general protection.
+
+Coalescing uses =agent-shell-output-refresh-interval= (0.05 seconds).  An
+existing timer is never postponed by incoming output.  Data ingestion,
+status labels, events and permission dialogs remain immediate.  Completion,
+failure, cancellation and turn end flush pending bodies.  Session changes and
+shutdown cancel stale work.  Timers defer during redisplay/modification hooks
+and use positive delays.  The control message/thought batching is unchanged.
+
+The =fair= probe uses =agent-shell-output-fair-interval= (0.01 seconds), rotates
+among shells and tools and preserves ingested data.  It cannot divide a single
+markdown render or final transcript into bounded units.  ACP's queue drain
+checks its budget between notifications, so it cannot preempt those calls
+either.  No ACP defaults or dependency files are changed.
+
+Source cache budgets, in decoded characters, are controlled by:
+
+| Variable                                 | Default                             |
+|------------------------------------------+-------------------------------------|
+| =agent-shell-output-tool-cache-limit=    | 65536                               |
+| =agent-shell-output-session-cache-limit= | 262144 per shell                    |
+| =agent-shell-output-total-cache-limit=   | 1048576 across participating shells |
+
+Eviction selects oldest cached descriptors first.  Other shells' opted-out
+sources are excluded.  After eviction, late deltas append to the file;
+metadata and terminal-exit updates retain a descriptor rather than rehydrating
+a memory cache.  Character budgets exclude bounded preview metadata,
+descriptors, buffer gap capacity, allocator overhead and rendered conversation
+text.  Heap statistics and buffer sizes must therefore be considered together.
+Retention alone is not a bound on total Emacs memory.
+
+Preservation files live in a private local temporary directory (0700), with
+files at 0600.  Their lifetime is the owning shell buffer: links explicitly
+say that they expire when the shell closes.  Turn finalization releases source
+caches to those files, and switching/restarting a session retains old links
+until the buffer is killed.  Killing the shell removes owned files and buffers
+and cancels timers.  An explicitly opened inspection buffer contains its own
+copy and survives independently.
+
+=agent-shell-output-session-file-limit= (128 Mi characters per shell) and
+=agent-shell-output-total-file-limit= (256 Mi characters across shells) bound
+artifacts to at most four UTF-8 bytes per decoded Unicode character.  Live
+files are not silently evicted to satisfy a quota.  File/quota failures retain
+source in memory and report that storage/cache budgets could not be enforced.
+If an external process removes a sole backing file, the UI reports unavailable
+output; a new authoritative snapshot can recover it.  It never advertises a
+complete source reconstructed from only subsequent deltas.
+
+Transcripts are prepared on completion from the complete source, independently
+of preview/binary/file-only presentation.  The control path's existing
+per-line shortening still applies.  Copying the conversation copies the
+selected inline presentation; use =agent-shell-output-open= for full decoded
+text.  Restored history uses the control adapter while recording/replaying
+immutable snapshots; experimental storage is not a persistent session format.
+Experimental tool state exposes an internal =:output= descriptor instead of
+duplicating full text in =:content=.  Integrations that read that private state
+need review before adopting these prototypes.
+
+* Repeating the measurements
+
+Run the complete matrix explicitly:
+
+#+begin_src sh
+  XDG_CACHE_HOME=/tmp/agent-shell-test-cache emacs --batch -Q \
+    -L . -L ../acp.el -L ../shell-maker -L ../compat \
+    -l tests/agent-shell-output-benchmark.el \
+    --eval '(agent-shell-output-benchmark-suite "/tmp/output-results.el")'
+#+end_src
+
+The harness generates synthetic output in temporary buffers.  It never starts
+an agent, reads an executable, writes a user's conversation or changes GC
+settings.  Dynamic bindings restore every experimental option after each
+case.  Nothing collects telemetry during normal Agent Shell use.
+
+There are 141 cases: control, eight isolated switches, four combinations,
+small output, growing multiline output at two sizes, giant lines, binary-like
+chunks, repeated snapshots, metadata-only updates, interleaved tools, eight
+shells, real fragment/markdown rendering, ingestion-only scaling, a single
+4 Mi-character notification and a zero-update instrumentation control.
+The multiline fixture emits up to the configured width (63 characters and
+one newline per synthetic log line); results include the actual chunk length.
+
+Each result records configuration, elapsed and process CPU time, GC count/time,
+allocation counters/estimated allocated bytes, retained Lisp heap, source and
+rendered buffer sizes, cache characters, artifact bytes, refresh count, prepared
+characters, ingestion/consumer/finalization/cleanup time and p50/p95/p99/max
+handler and timer latency.  Process CPU resolution is host dependent.
+
+Allocated bytes are an estimate from =memory-use-counts= on a 64-bit build,
+not an exact allocator trace.  They exclude buffer text/native allocations;
+buffer character counts are reported separately.  Retained heap is measured
+after GC, before cleanup, and can be affected by conservative stack roots.
+The retained source cache count is a more deterministic policy assertion.
+
+By default the core adapter, state updates and body preparation run, with a
+counting fragment consumer; =:render t= additionally runs real fragment and
+markdown code.  Shell scrolling/viewport machinery, transport JSON parsing,
+traffic logging and actual interactive typing are outside this harness.
+Timer lag is an event-loop proxy, not a typing measurement.  The development
+target is p99 below 16 ms for normal streams; a synthetic 4 Mi-character atomic
+notification and final transcript remain explicit exceptions, not a guarantee.
+The zero-update case includes an intentional 11 ms timer observation wait;
+wall time for tiny cases is dominated by that wait.
+
+Correctness/operation-count assertions live in
+=tests/agent-shell-output-tests.el= and run under =make test=.  CI does not
+assert wall-clock ratios.
+
+* Measurements and recommendations
+
+Local evaluation: Emacs 29.0.92, x86_64 Linux, source interpreted, default
+=gc-cons-threshold= 800000 and =gc-cons-percentage= 1.0, no live agent.
+These are single-run local observations; use the harness for comparisons on
+the target Emacs and workload.  No switch is enabled by these results.
+
+For 256 updates of 1023 characters of multiline output, including completion
+and a counting consumer:
+
+| Policy                          | Seconds | Estimated allocation MB | Body refreshes |
+|---------------------------------+---------+-------------------------+----------------|
+| Control                         |   1.738 |                   317.3 |            257 |
+| Preview                         |   0.278 |                    60.3 |            257 |
+| Accumulate                      |   1.952 |                   320.6 |            257 |
+| Coalesce                        |   0.153 |                    47.5 |              2 |
+| Binary, normal text             |   1.772 |                   320.4 |            257 |
+| Deduplicate, changing text      |   1.777 |                   318.0 |            256 |
+| Fair probe                      |   0.169 |                    50.2 |              4 |
+| Store                           |   0.181 |                    13.1 |            257 |
+| Retention                       |   2.180 |                   323.2 |            257 |
+| Preview + accumulate + coalesce |   0.152 |                    15.2 |              2 |
+
+In ingestion-only measurements at 256/1024/2048 updates of 255 characters,
+control took 0.241/4.312/16.143 seconds and allocated approximately
+17.9/272.2/1079.1 MB.  Append-buffer ingestion took 0.038/0.119/0.273 seconds
+and approximately 2.6/10.3/20.6 MB: roughly linear accumulation.  Its unchanged
+full-output consumer remains the dominant standalone cost.
+
+For NUL-containing output, binary summaries reduced 1.177 seconds and 178.4 MB
+to 0.212 seconds and 45.5 MB.  For a 128-notification metadata workload starting with an initial
+128 Ki-character delta, deduplication reduced 129 body refreshes to one,
+0.598 seconds to 0.069 seconds, and 72.1 MB to 4.8 MB.  Identical 128 Ki-character
+snapshots similarly reduced 65 refreshes to one; each repeated snapshot uses a fresh
+string, so equality must inspect it when protocol identity is unavailable.
+
+Across eight shells with about 1 Mi characters of accumulated output,
+retention reduced source caches from 1048448 characters to zero and measured
+retained Lisp heap from about 2.1 MB to 18 KB, while elapsed time rose from
+0.570 to 0.743 seconds.  Full rendering/materialization still allocates; rendered
+conversation memory is not part of this cache result.
+
+For a single 4 Mi-character notification with real rendering, the fair probe
+deferred the handler but still produced an 844 ms maximum timer lag.  Preview
+reduced it to 268 ms; final transcript preparation alone took about 255 ms.
+Queue rotation cannot make this atomic work cooperative.  The zero-update
+control cost about 11.9 ms wall time and 63 KB of estimated allocations.
+
+| Experiment  | Recommendation                            | Reason / remaining trade-off                                                                                                             |
+|-------------+-------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------|
+| Preview     | Keep for further opt-in trials            | Large reduction in preparation; source accumulation can still copy.                                                                      |
+| Accumulate  | Keep the primitive                        | Linear ingestion; pair with a separately selected consumer policy for an end-to-end benefit.                                             |
+| Coalesce    | Keep for further opt-in trials            | Limits expensive refreshes while keeping controls immediate; final work is atomic.                                                       |
+| Binary      | Keep the narrow heuristic                 | Strong NUL signal, bounded inspection; sampling can miss binary data.                                                                    |
+| Deduplicate | Keep for further opt-in trials            | Removes status/snapshot rerenders; equality cost remains explicit.                                                                       |
+| Fair        | Drop this candidate as a latency solution | Whole-render scheduling fails the bounded-unit goal.  Retained only as a reproducible evaluation probe.                                  |
+| Store       | Revise before broader adoption            | Lowest retained source/cache and copying costs, but file-only conversation presentation and private-state consumers need product review. |
+| Retention   | Keep for cache-pressure trials            | Enforces logical cache budgets with backing files; often slower and does not bound total heap or rendering.                              |
+
+None of these recommendations authorizes permanent inclusion or a default
+change.  Bounding atomic final rendering/transcript work needs a separate
+incremental consumer design; increasing global GC thresholds would only hide
+the allocation problem.
