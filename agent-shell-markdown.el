@@ -102,6 +102,15 @@
   "Render Markdown text into propertized form."
   :group 'text)
 
+(defcustom agent-shell-markdown-show-link-urls nil
+  "Whether to show destinations beside rendered Markdown link titles.
+When non-nil, `[docs](https://example.com)' renders as
+\"docs (https://example.com)\"; nil shows only \"docs\".
+Use `agent-shell-markdown-toggle-link-urls' to change this buffer-locally
+and update links already rendered in the current buffer."
+  :type 'boolean
+  :group 'agent-shell-markdown)
+
 (defface agent-shell-markdown-bold
   '((t :inherit bold))
   "Face for bold text rendered by `agent-shell-markdown-convert'."
@@ -1280,6 +1289,9 @@ A bare `(url)' destination and the CommonMark angle-bracketed
 `(<url>)' form are both accepted; the latter allows spaces in the
 URL (see `agent-shell-markdown--link-markup-regexp').
 
+With `agent-shell-markdown-show-link-urls' non-nil, the destination
+also appears in parentheses after the title.
+
 With TRACKING-FILE, a Pandoc-style `{...}' block directly after the
 markup is consumed with it, and a `tracking-label' in it shows after
 the title until the link is recorded as opened in TRACKING-FILE.  The
@@ -1352,7 +1364,91 @@ and a keymap that opens the URL.  With TRACKING-FILE,
                                                  agent-shell-markdown-inline-code))))))
             (when source
               (put-text-property markup-start (point)
-                                 'agent-shell-markdown-source source)))))))))
+                                 'agent-shell-markdown-source source))
+            (agent-shell-markdown--set-link-url-visibility
+             markup-start (point) agent-shell-markdown-show-link-urls))))))))
+
+(defun agent-shell-markdown--set-link-url-visibility (start end show-url)
+  "Show or hide the destination of the rendered link over [START, END).
+SHOW-URL non-nil appends the target in parentheses after its title,
+unless the title already equals the target.  Return the new end.
+For example, \"docs\" becomes \"docs (https://example.com)\"."
+  (unless (get-text-property start 'agent-shell-markdown-link-title)
+    (put-text-property start end 'agent-shell-markdown-link-title
+                       (buffer-substring-no-properties start end))
+    (agent-shell-markdown--add-rear-nonsticky
+     start end 'agent-shell-markdown-link-title))
+  (let* ((title-end (+ start (length (get-text-property
+                                    start 'agent-shell-markdown-link-title))))
+         (url (get-text-property start 'agent-shell-markdown-url))
+         (properties (text-properties-at (1- title-end))))
+    (delete-region title-end end)
+    (goto-char title-end)
+    (when (and show-url
+               (not (equal (buffer-substring-no-properties start title-end) url)))
+      (let ((suffix (apply #'propertize (format " (%s)" url) properties)))
+        (remove-text-properties 0 (length suffix)
+                                '(display nil agent-shell-markdown-escaped nil)
+                                suffix)
+        (put-text-property 0 (length suffix) 'agent-shell-markdown-frozen t suffix)
+        (insert suffix)
+        (agent-shell-markdown--add-rear-nonsticky
+         title-end (point) 'agent-shell-markdown-frozen)))
+    (point)))
+
+(defun agent-shell-markdown--update-link-urls (show-urls)
+  "Update rendered links in the current buffer to follow SHOW-URLS.
+Skip rendered tables, whose stored source must be updated before
+laying out their columns again."
+  (goto-char (point-min))
+  (let (match)
+    (while (setq match (text-property-search-forward
+                        'agent-shell-markdown-url))
+      (when-let* ((start (prop-match-beginning match))
+                  (end (prop-match-end match))
+                  ((not (get-text-property start 'agent-shell-markdown-table-source)))
+                  ((not (eq (car-safe (get-text-property start 'display)) 'image))))
+        (agent-shell-markdown--set-link-url-visibility
+         start end show-urls)))))
+
+;;;###autoload
+(defun agent-shell-markdown-toggle-link-urls (&optional arg)
+  "Toggle showing destinations beside Markdown link titles in this buffer.
+Update existing links and use the new choice for subsequent output.
+With a positive prefix ARG, show destinations; with a non-positive
+ARG, hide them.  The default `agent-shell-markdown-show-link-urls'
+and other buffers are unchanged.
+
+For example, \"docs\" toggles to \"docs (https://example.com)\"."
+  (declare (modes agent-shell-mode agent-shell-viewport-view-mode))
+  (interactive "P")
+  (setq-local agent-shell-markdown-show-link-urls
+              (if arg (> (prefix-numeric-value arg) 0)
+                (not agent-shell-markdown-show-link-urls)))
+  (let ((show-urls agent-shell-markdown-show-link-urls)
+        (inhibit-read-only t)
+        (buffer-undo-list t)
+        (modified (buffer-modified-p)))
+    (save-excursion
+      (agent-shell-markdown--update-link-urls show-urls)
+      (goto-char (point-min))
+      (let (match)
+        (while (setq match (text-property-search-forward
+                            'agent-shell-markdown-table-source))
+          (let ((start (prop-match-beginning match))
+                (source (get-text-property
+                         (prop-match-beginning match)
+                         'agent-shell-markdown-table-source)))
+            (agent-shell-markdown-rerender-table
+             :position start
+             :source (agent-shell-with-work-buffer
+                       (insert source)
+                       (agent-shell-markdown--update-link-urls show-urls)
+                       (buffer-string)))
+            (goto-char (map-elt (agent-shell-markdown-table-at start) :end))))))
+    (restore-buffer-modified-p modified))
+  (message "Link destinations %s"
+           (if agent-shell-markdown-show-link-urls "shown" "hidden")))
 
 (cl-defun agent-shell-markdown--linkify-urls (&key avoid-ranges)
   "Face bare URLs in prose as links, openable from the buffer.
@@ -1641,7 +1737,9 @@ For example, the buffer \"see ![logo](logo.png)\" becomes
                    :start markup-start :end end :url url)
                   (when source
                     (put-text-property markup-start end
-                                       'agent-shell-markdown-source source)))))))))))))
+                                       'agent-shell-markdown-source source))
+                  (agent-shell-markdown--set-link-url-visibility
+                   markup-start end agent-shell-markdown-show-link-urls))))))))))))
 
 (cl-defun agent-shell-markdown--replace-image-file-paths (&key avoid-ranges image-cache-directory)
   "Render bare image-path lines as displayed images.
@@ -4060,6 +4158,9 @@ regions by text property.
 `rear-nonsticky' prevents new chars inserted just after the
 rendered region from inheriting either of our two properties."
   (let* ((source (map-elt table :source))
+         (markdown-source (agent-shell-with-work-buffer
+                            (insert source)
+                            (agent-shell-markdown-reconstruct (point-min) (point-max))))
          (table-start (map-elt table :start))
          (table-end (map-elt table :end))
          (window (get-buffer-window (current-buffer) t))
@@ -4082,10 +4183,7 @@ rendered region from inheriting either of our two properties."
        `(agent-shell-markdown-frozen t
                                      agent-shell-markdown-table-source ,source
                                      agent-shell-markdown-table-width ,width
-                                     ;; Mirror the source under the generic property that
-                                     ;; `agent-shell-copy-as-markdown' reads, so tables reconstruct
-                                     ;; the same way every other block does.
-                                     agent-shell-markdown-source ,source
+                                     agent-shell-markdown-source ,markdown-source
                                      rear-nonsticky (agent-shell-markdown-frozen
                                                      agent-shell-markdown-table-source
                                                      agent-shell-markdown-table-width

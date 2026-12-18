@@ -2698,9 +2698,9 @@ Interactively, operates on the active region."
 (defun agent-shell-copy-link-url-at-point (&optional pos)
   "Copy the rendered Markdown link URL at POS (or point) to the kill ring.
 
-Rendered links show only their title; this recovers the target URL
-from the `agent-shell-markdown-url' text property the renderer leaves
-behind.  Signals a `user-error' when point is not on a link."
+Recover the target URL from the `agent-shell-markdown-url' text property
+the renderer leaves behind.  Signals a `user-error' when point is not
+on a link."
   (declare (modes agent-shell-mode
                   agent-shell-viewport-view-mode))
   (interactive)

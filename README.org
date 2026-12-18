@@ -1210,6 +1210,17 @@ always go to Evil modes if you need to with ~C-z~).
 
 * Customizations
 
+To show full link destinations beside their titles by default:
+
+#+begin_src emacs-lisp
+(setopt agent-shell-markdown-show-link-urls t)
+#+end_src
+
+For example, =[docs](https://example.com)= then appears as
+=docs (https://example.com)=. Use =M-x agent-shell-markdown-toggle-link-urls=
+to toggle destinations in the current buffer, including existing output.
+The default is =nil=, showing only the titles.
+
 #+BEGIN_SRC emacs-lisp :results table :colnames '("Custom variable" "Description") :exports results
   (let ((form
          '(let ((rows))
@@ -1349,6 +1360,7 @@ always go to Evil modes if you need to with ~C-z~).
 | agent-shell-kiro-environment                     | Environment variables for the Kiro CLI client.                                  |
 | agent-shell-list-edit-mode-hook                  | Hook run after entering or leaving ‘agent-shell-list-edit-mode’.                |
 | agent-shell-markdown-render-function             | Function called to render markdown in the current narrowed buffer.              |
+| agent-shell-markdown-show-link-urls              | Whether to show destinations beside rendered Markdown link titles.              |
 | agent-shell-mcp-servers                          | List of MCP servers to initialize when creating a new session.                  |
 | agent-shell-mistral-acp-command                  | Command and parameters for the Mistral Vibe client.                             |
 | agent-shell-mistral-authentication               | Configuration for Mistral AI authentication.                                    |
@@ -1543,6 +1555,7 @@ always go to Evil modes if you need to with ~C-z~).
 |                                                       | agent-shell-markdown-open-link-at-point                 | Open the rendered link at POS (or point).                                      |
 |                                                       | agent-shell-markdown-table-next-cell                    | Move point to the start of the next table cell.                                |
 |                                                       | agent-shell-markdown-table-previous-cell                | Move point to the start of the previous table cell.                            |
+|                                                       | agent-shell-markdown-toggle-link-urls                   | Toggle showing destinations beside Markdown link titles in this buffer.        |
 |                                                       | agent-shell-mistral-start-vibe                          | Start an interactive Mistral Vibe agent shell.                                 |
 |                                                       | agent-shell-mock-agent-start-agent                      | Start an interactive mock ACP agent shell.                                     |
 |                                                       | agent-shell-mode                                        | Major mode for agent shell.                                                    |
